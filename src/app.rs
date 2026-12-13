@@ -82,6 +82,7 @@ pub struct App {
     dark: bool,
     graphics: Graphics,
     tiles: HashMap<TileKey, Tile>,
+    shown: HashSet<TileKey>,
     free_ids: Vec<u8>,
     image_bytes: usize,
     tick: u64,
@@ -214,6 +215,7 @@ impl App {
             dark: Preferences::load().dark,
             graphics: Graphics::new(tmux, Namespace::claim()),
             tiles: HashMap::new(),
+            shown: HashSet::new(),
             free_ids: (FIRST_IMAGE_ID..=u8::MAX).rev().collect(),
             image_bytes: 0,
             tick: 0,
@@ -1070,7 +1072,8 @@ impl App {
             return;
         };
         let delta = first_row - painted_first;
-        if delta == 0 || painted_col != self.scroll_col || delta.abs() >= self.view_rows {
+        let small = delta.abs() <= LINE_STEP && delta.abs() < self.view_rows;
+        if delta == 0 || painted_col != self.scroll_col || !small {
             return;
         }
         let count = delta.unsigned_abs() as usize;
@@ -1092,10 +1095,12 @@ impl App {
     fn draw(&mut self) {
         self.tick += 1;
         let visible = self.visible_tiles();
-        let keep: HashSet<TileKey> = visible.iter().copied().collect();
+        let mut keep = std::mem::take(&mut self.shown);
+        keep.extend(visible.iter().copied());
         for &key in &visible {
             self.ensure(key, &keep);
         }
+        self.shown = visible.into_iter().collect();
 
         let mut frame = Vec::with_capacity(self.out.len() + self.size.cols as usize * self.size.rows as usize * 8);
         frame.extend_from_slice(b"\x1b[?2026h");

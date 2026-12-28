@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::context::{self, Publisher, Region, State};
+use crate::help;
 use crate::index::Index;
 use crate::input::{self, Key};
 use crate::jumps::{Jumps, Place};
@@ -33,11 +34,13 @@ const TERMINAL_TIMEOUT: Duration = Duration::from_millis(250);
 const TERMINAL_POLL_MS: i32 = 2;
 const HIGHLIGHT: [u16; 3] = [0xD0, 0xA2, 0x15];
 const OPENABLE_SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
+const BLANK_ROW: &[u8] = b"\x1b[0m\x1b[K";
 
 type TileKey = (usize, i64, i64);
 
 enum Mode {
     Normal,
+    Help { scroll: usize },
     Command(String),
     Search {
         text: String,
@@ -451,14 +454,41 @@ impl App {
         self.dirty = true;
         match &mut self.mode {
             Mode::Normal => self.normal_key(key),
+            Mode::Help { .. } => self.help_key(key),
             Mode::Command(_) | Mode::Search { .. } => self.prompt_key(key),
         }
     }
 
+    fn help_key(&mut self, key: Key) {
+        let Mode::Help { scroll } = &mut self.mode else {
+            return;
+        };
+        let half = (self.view_rows as usize / 2).max(1);
+        match key {
+            Key::Char('j') | Key::Down | Key::WheelDown => *scroll += 1,
+            Key::Char('k') | Key::Up | Key::WheelUp => *scroll = scroll.saturating_sub(1),
+            Key::Ctrl('d' | 'f') | Key::PageDown | Key::Char(' ') => *scroll += half,
+            Key::Ctrl('u' | 'b') | Key::PageUp => *scroll = scroll.saturating_sub(half),
+            Key::Char('q') | Key::Esc | Key::Enter | Key::Ctrl('c') => self.mode = Mode::Normal,
+            _ => {}
+        }
+    }
+
+    fn help_rows(&mut self) -> Option<Vec<Vec<u8>>> {
+        let Mode::Help { scroll } = &mut self.mode else {
+            return None;
+        };
+        let view_rows = self.view_rows as usize;
+        let mut rows = help::rows(self.view_cols as usize);
+        *scroll = (*scroll).min(rows.len().saturating_sub(view_rows));
+        rows.drain(..*scroll);
+        rows.resize(view_rows, BLANK_ROW.to_vec());
+        Some(rows)
+    }
+
     fn prompt_key(&mut self, key: Key) {
-        let text = match &mut self.mode {
-            Mode::Command(text) | Mode::Search { text, .. } => text,
-            Mode::Normal => return,
+        let (Mode::Command(text) | Mode::Search { text, .. }) = &mut self.mode else {
+            return;
         };
         match key {
             Key::Char(character) => {
@@ -529,7 +559,7 @@ impl App {
                     self.jumps.record(origin);
                 }
             }
-            Mode::Normal => {}
+            Mode::Normal | Mode::Help { .. } => {}
         }
     }
 
@@ -673,6 +703,8 @@ impl App {
     fn run_command(&mut self, command: &str) {
         if command == "q" || command == "quit" {
             self.quit = true;
+        } else if command == "h" || command == "help" {
+            self.mode = Mode::Help { scroll: 0 };
         } else if let Some(percent) = command.strip_suffix('%') {
             match percent.trim().parse::<f32>() {
                 Ok(value) if value > 0.0 => {
@@ -970,7 +1002,7 @@ impl App {
 
     fn page_row(&self, doc_row: i64) -> Vec<u8> {
         let mut row = Vec::with_capacity(self.view_cols as usize * 8 + 32);
-        let blank = |row: &mut Vec<u8>| row.extend_from_slice(b"\x1b[0m\x1b[K");
+        let blank = |row: &mut Vec<u8>| row.extend_from_slice(BLANK_ROW);
         if doc_row < 0 || doc_row >= self.layout.total_rows {
             blank(&mut row);
             return row;
@@ -1038,6 +1070,7 @@ impl App {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let left = match &self.mode {
+            Mode::Help { .. } => "help  q to close".to_string(),
             Mode::Command(text) => format!(":{text}"),
             Mode::Search { text, forward, .. } => {
                 let missing = !text.is_empty() && self.job.is_none() && self.hits_page.is_none();
@@ -1107,10 +1140,16 @@ impl App {
         frame.append(&mut self.out);
         let first_row = self.scroll_row - self.voffset();
         self.painted.resize(self.size.rows as usize, Vec::new());
-        self.scroll_painted(first_row, &mut frame);
+        let mut help_rows = self.help_rows();
+        if help_rows.is_none() {
+            self.scroll_painted(first_row, &mut frame);
+        }
         let mut rows_since_mark = ROWS_BETWEEN_DISCARD_MARKS;
         for y in 0..self.view_rows {
-            let row = self.page_row(first_row + y);
+            let row = match &mut help_rows {
+                Some(rows) => std::mem::take(&mut rows[y as usize]),
+                None => self.page_row(first_row + y),
+            };
             let slot = &mut self.painted[y as usize];
             if *slot != row {
                 if rows_since_mark >= ROWS_BETWEEN_DISCARD_MARKS {
@@ -1123,7 +1162,7 @@ impl App {
                 *slot = row;
             }
         }
-        self.painted_view = Some((first_row, self.scroll_col));
+        self.painted_view = help_rows.is_none().then_some((first_row, self.scroll_col));
         if self.show_status {
             let row = self.status_row();
             let slot = &mut self.painted[self.size.rows as usize - 1];

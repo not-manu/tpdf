@@ -1,5 +1,6 @@
 mod app;
 mod context;
+mod help;
 mod index;
 mod input;
 mod jumps;

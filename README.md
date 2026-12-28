@@ -43,6 +43,7 @@ rebuild after `brew upgrade mupdf`. tpdf tells you when it's needed.
 | `f` | toggle status bar |
 | `r` | reload |
 | `ctrl-l` | redraw |
+| `:help` | show these keys |
 | `q` `:q` | quit |
 
 counts work on motions, like `5j` or `3J`. the file reloads itself when it changes.
